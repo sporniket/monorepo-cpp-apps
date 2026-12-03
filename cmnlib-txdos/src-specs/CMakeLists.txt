@@ -10,6 +10,7 @@ find_library(LIBCATCH2MAIN Catch2Main REQUIRED)
 
 # each module has its own folder
 add_subdirectory(history)
+add_subdirectory(textual-document)
 
 # ---
 # Create the custom task `verify` that MUST be invoked to run this test suite.
@@ -18,5 +19,6 @@ add_custom_target(
     verify
     DEPENDS
     verify--history
+    verify--textual-document
 )
 
