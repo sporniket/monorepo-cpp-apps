@@ -8,12 +8,13 @@
 
 // standard libs
 #include <expected>
+#include <set>
+#include <vector>
 
 // testing framework
 #include <catch2/catch_test_macros.hpp>
 
 // project
-#include "cmspk/txdos/History.hpp"
 
 // ================[ BEGIN draft code ]==================
 namespace cmspk {
@@ -100,8 +101,15 @@ class TextualDocument {
     class Line;  // see below
     using Body = std::vector<Line>;
     // ---- visitor pattern
-    using VisitRequest = basic_left_closed_right_open_range<Location>;
-    static constexpr VisitRequest all_the_text{.begin = start_of_text, .end = end_of_text};
+    using VisitScope = basic_left_closed_right_open_range<Location>;
+    enum class VisitOption {
+        force_new_line_at_the_end,
+    };
+    struct VisitRequest {
+        VisitScope scope;
+        std::set<VisitOption> options;
+    };
+    static constexpr VisitScope all_the_text{.begin = start_of_text, .end = end_of_text};
     using rangeOfLines = basic_left_closed_right_open_range<Body::const_iterator>;
     using visitableLines = std::vector<rangeOfLines>;
     using rangeOfCharacters = basic_left_closed_right_open_range<std::u32string::const_iterator>;
@@ -119,11 +127,34 @@ class TextualDocument {
     };
     class Line {
       public:
-        void grantVisit(Visitor& visitor, const VisitRequest& request) const {
-            // TODO restrict range
-            visitor.visitChars(request, {{.begin=data.cbegin(), .end=data.cend()}});
+        ExpectedVoid grantVisit(Visitor& visitor, const VisitRequest& request) const {
+            col_index_t from = request.scope.begin.col;
+            if (from >= data.size()) {
+                visitor.visitChars(request, {{.begin = data.cend(), .end = data.cend()}});
+                return ExpectedVoid();
+            }
+
+            std::u32string::const_iterator itFrom = data.cbegin() + from;
+
+            col_index_t to = request.scope.end.col;
+            if (to <= from) {
+                visitor.visitChars(request, {{.begin = itFrom, .end = itFrom}});
+                return ExpectedVoid();
+            }
+            if (to >= data.size()) {
+                visitor.visitChars(request, {{.begin = itFrom, .end = data.cend()}});
+                return ExpectedVoid();
+            }
+
+            visitor.visitChars(request, {{.begin = itFrom, .end = data.cbegin() + to}});
+            return ExpectedVoid();
         }
-        ExpectedVoid putChar(uint32_t character) { data.push_back(character); return ExpectedVoid(); }
+
+        ExpectedVoid putChar(uint32_t character) {
+            // TODO manage position of insertion
+            data.push_back(character);
+            return ExpectedVoid();
+        }
 
       private:
         std::u32string data;
@@ -137,16 +168,36 @@ class TextualDocument {
     size_t getLineCount() { return body.size(); }
     size_t getCharacterCount() { return charCount; }
     ExpectedVoid grantVisit(Visitor& visitor, const VisitRequest& request) const {
-        //TODO restrict range
-        visitor.visitLines(request, {{.begin=body.cbegin(), .end=body.cend()}});
-        return ExpectedVoid();
+        row_index_t from = request.scope.begin.row;
+        if (from >= body.size()) {
+            visitor.visitLines(request, {{.begin = body.cend(), .end = body.cend()}});
+            return ExpectedVoid();
         }
-    ExpectedVoid putChar(uint32_t character) { body.at(currentLine).putChar(character) ;++charCount; return ExpectedVoid(); }
+
+        Body::const_iterator itFrom = body.cbegin() + from;
+
+        row_index_t to = request.scope.end.row;
+        if (to <= from) {
+            visitor.visitLines(request, {{.begin = itFrom, .end = itFrom}});
+            return ExpectedVoid();
+        }
+        if (to >= body.size()) {
+            visitor.visitLines(request, {{.begin = itFrom, .end = body.cend()}});
+            return ExpectedVoid();
+        }
+        visitor.visitLines(request, {{.begin = itFrom, .end = body.cbegin() + to}});
+        return ExpectedVoid();
+    }
+    ExpectedVoid putChar(uint32_t character) {
+        body.at(currentLine).putChar(character);
+        ++charCount;
+        return ExpectedVoid();
+    }
     ExpectedVoid undo() { return ExpectedVoid(); }
     ExpectedVoid redo() { return ExpectedVoid(); }
 
     // ---
-    private:
+  private:
     Body body;
     size_t charCount;
     size_t currentLine;
@@ -173,6 +224,7 @@ class TextGrabber : public cmspk::txdos::TextualDocument::Visitor {
     using rangeOfCharacters = const cmspk::txdos::TextualDocument::rangeOfCharacters;
     using visitableCharacters = const cmspk::txdos::TextualDocument::visitableCharacters;
     using VisitRequest = const cmspk::txdos::TextualDocument::VisitRequest;
+    using VisitOption = cmspk::txdos::TextualDocument::VisitOption;
 
     //
     static constexpr char32_t line_feed = (char32_t)10;
@@ -187,7 +239,9 @@ class TextGrabber : public cmspk::txdos::TextualDocument::Visitor {
         for (const rangeOfLines& rols : response) {
             for (Body::const_iterator currentLine = rols.begin; currentLine != rols.end; currentLine++) {
                 currentLine->grantVisit(*this, request);
-                data.push_back((char32_t)10);
+                if (currentLine + 1 != rols.end || request.options.contains(VisitOption::force_new_line_at_the_end)) {
+                    data.push_back((char32_t)10);
+                }
             }
         }
     };
@@ -206,7 +260,6 @@ class TextGrabber : public cmspk::txdos::TextualDocument::Visitor {
   private:
     std::u32string data;
 };
-
 
 // ================[ END draft code ]==================
 
@@ -238,9 +291,25 @@ TEST_CASE("TextualDocument", "[textual_document]") {
 
                 AND_THEN("It can give access to its content") {
                     TextGrabber tg;
-                    document.grantVisit(tg, cmspk::txdos::TextualDocument::all_the_text);
-                    REQUIRE(tg.getData().compare(U"A\x0a") == 0);
+                    document.grantVisit(tg, {.scope = cmspk::txdos::TextualDocument::all_the_text, .options = {}});
+                    REQUIRE(tg.getData().compare(U"A") == 0);
                 }
+            }
+        }
+    }
+    SECTION("Reading document") {
+        GIVEN("A textual document made of a single long line") {
+            cmspk::txdos::TextualDocument document;
+            for (const char32_t c : std::u32string(U"hello world")) {
+                document.putChar(c);
+            }
+            REQUIRE(document.getLineCount() == 1);
+            REQUIRE(document.getCharacterCount() == 11);
+
+            THEN("It can extract a part of the line") {
+                TextGrabber tg;
+                document.grantVisit(tg, {.scope = {.begin = {.row = 0, .col = 3}, .end = {.row = 1, .col = 8}}, .options = {}});
+                REQUIRE(tg.getData().compare(U"lo wo") == 0);
             }
         }
     }
