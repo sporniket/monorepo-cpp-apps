@@ -17,6 +17,8 @@
 // project
 
 // ================[ BEGIN draft code ]==================
+#include "cmspk/txdos/History.hpp"
+
 namespace cmspk {
 namespace txdos {
 
@@ -70,6 +72,11 @@ struct Location {
 };
 
 /**
+ * A scope defined by two bounding locations.
+ */
+using LocationScope = basic_left_closed_right_open_range<Location>;
+
+/**
  * Builtin predefinition of the location of the start of a text.
  */
 static constexpr Location start_of_text{.row = (row_index_t)0, .col = (col_index_t)0};
@@ -100,8 +107,24 @@ class TextualDocument {
     // ---- Line model
     class Line;  // see below
     using Body = std::vector<Line>;
+    // ---- action model
+    enum class ActionType {
+        insert_char
+        //, delete_char, delete_range, replace_range
+        //,...
+    };
+    struct SingleCharActionArguments {
+        Location at;
+        char32_t data;
+    };
+    // TODO StringActionArguments {LocationScope scope; std::unique_ptr<std::u32string> data}
+    using InsertCharArguments = SingleCharActionArguments;
+    struct Action {
+        ActionType type;
+        std::variant<InsertCharArguments> args;
+    };
     // ---- visitor pattern
-    using VisitScope = basic_left_closed_right_open_range<Location>;
+    using VisitScope = LocationScope;
     enum class VisitOption {
         force_new_line_at_the_end,
     };
@@ -114,7 +137,6 @@ class TextualDocument {
     using visitableLines = std::vector<rangeOfLines>;
     using rangeOfCharacters = basic_left_closed_right_open_range<std::u32string::const_iterator>;
     using visitableCharacters = std::vector<rangeOfCharacters>;
-    // ---- constants
     /**
      * Visitor pattern, is given __read__ access to lines and line content.
      */
@@ -193,14 +215,46 @@ class TextualDocument {
         ++charCount;
         return ExpectedVoid();
     }
+    bool canUndo() { return history.canGoBack(); }
     ExpectedVoid undo() { return ExpectedVoid(); }
+    bool canRedo() { return history.canGoForward(); }
     ExpectedVoid redo() { return ExpectedVoid(); }
 
     // ---
   private:
     Body body;
+    History<Action> history;
+    Location cursor;
     size_t charCount;
     size_t currentLine;
+
+    Action createInsertCharacterAction(char32_t c) { return {.type = ActionType::insert_char, .args = SingleCharActionArguments{.at = cursor, .data = c}}; }
+    void applyAction(const Action* action) {
+        switch (action->type) {
+            case ActionType::insert_char: {
+                InsertCharArguments args = std::get<InsertCharArguments>(action->args);
+                // move cursor if needed
+                // get line -> applyInsertChar(args.data)
+                // update cursor
+            } break;
+            default:
+                // do nothing
+                break;
+        }
+    }
+    void revertAction(const Action* action) {
+        switch (action->type) {
+            case ActionType::insert_char: {
+                InsertCharArguments args = std::get<InsertCharArguments>(action->args);
+                // move cursor if needed
+                // get line -> revertInsertChar(args.data)
+                // update cursor
+            } break;
+            default:
+                // do nothing
+                break;
+        }
+    }
 };
 
 };  // namespace txdos
@@ -310,6 +364,59 @@ TEST_CASE("TextualDocument", "[textual_document]") {
                 TextGrabber tg;
                 document.grantVisit(tg, {.scope = {.begin = {.row = 0, .col = 3}, .end = {.row = 1, .col = 8}}, .options = {}});
                 REQUIRE(tg.getData().compare(U"lo wo") == 0);
+            }
+        }
+    }
+    SECTION("Navigating history") {
+        GIVEN("A textual document that got some operation performed") {
+            cmspk::txdos::TextualDocument document;
+            for (const char32_t c : std::u32string(U"hello world")) {
+                document.putChar(c);
+            }
+            REQUIRE(document.getLineCount() == 1);
+            REQUIRE(document.getCharacterCount() == 11);
+            REQUIRE(!document.canRedo());
+            REQUIRE(document.canUndo());
+
+            THEN("It can undo some operation") {
+                for (uint8_t i = 0; i < 6; i++) {
+                    document.undo();
+                    REQUIRE(document.canRedo());
+                    REQUIRE(document.canUndo());
+                }
+                TextGrabber tg;
+                document.grantVisit(tg, {.scope = cmspk::txdos::TextualDocument::all_the_text, .options = {}});
+                REQUIRE(tg.getData().compare(U"hello") == 0);
+
+                AND_THEN("It can undo until the document creation") {
+                    for (uint8_t i = 0; i < 4; i++) {
+                        document.undo();
+                        REQUIRE(document.canRedo());
+                        REQUIRE(document.canUndo());
+                    }
+                    document.undo();
+                    REQUIRE(document.canRedo());
+                    REQUIRE(!document.canUndo());
+
+                    tg.reset();
+                    document.grantVisit(tg, {.scope = cmspk::txdos::TextualDocument::all_the_text, .options = {}});
+                    REQUIRE(tg.getData().size() == 0);
+
+                    AND_THEN("It can redo all the operationss") {
+                        for (uint8_t i = 0; i < 10; i++) {
+                            document.redo();
+                            REQUIRE(document.canRedo());
+                            REQUIRE(document.canUndo());
+                        }
+                        document.redo();
+                        REQUIRE(!document.canRedo());
+                        REQUIRE(document.canUndo());
+
+                        tg.reset();
+                        document.grantVisit(tg, {.scope = cmspk::txdos::TextualDocument::all_the_text, .options = {}});
+                        REQUIRE(tg.getData().compare(U"hello world") == 0);
+                    }
+                }
             }
         }
     }
