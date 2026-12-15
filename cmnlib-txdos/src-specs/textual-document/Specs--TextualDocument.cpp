@@ -172,9 +172,13 @@ class TextualDocument {
             return ExpectedVoid();
         }
 
-        ExpectedVoid putChar(uint32_t character) {
-            // TODO manage position of insertion
-            data.push_back(character);
+        ExpectedVoid insertChar(uint32_t character, col_index_t at) {
+            data.insert(at, 1, character);
+            return ExpectedVoid();
+        }
+
+        ExpectedVoid deleteChar(col_index_t at) {
+            data.erase(at, 1);
             return ExpectedVoid();
         }
 
@@ -182,7 +186,7 @@ class TextualDocument {
         std::u32string data;
     };  // TODO
     // TODO constructor
-    TextualDocument() : body(), charCount(0), currentLine(0) {
+    TextualDocument() : body(), charCount(0), cursor(start_of_text) {
         body.reserve(1024);
         body.emplace_back();
     }
@@ -211,14 +215,20 @@ class TextualDocument {
         return ExpectedVoid();
     }
     ExpectedVoid putChar(uint32_t character) {
-        body.at(currentLine).putChar(character);
-        ++charCount;
-        return ExpectedVoid();
+        history.record(createInsertCharacterAction(character));
+        return history.recall()
+        .and_then([this](const Action* action) -> ExpectedVoid {
+            return this->applyAction(action);
+        });
     }
     bool canUndo() { return history.canGoBack(); }
-    ExpectedVoid undo() { return ExpectedVoid(); }
+    ExpectedVoid undo() { return history.goBack().and_then([this](const Action* action) -> ExpectedVoid {
+            return this.applyAction(action);
+        }); }
     bool canRedo() { return history.canGoForward(); }
-    ExpectedVoid redo() { return ExpectedVoid(); }
+    ExpectedVoid redo() { return history.goForward().and_then([this](const Action* action) -> ExpectedVoid {
+            return this.revertAction(action);
+        }; }
 
     // ---
   private:
@@ -226,34 +236,35 @@ class TextualDocument {
     History<Action> history;
     Location cursor;
     size_t charCount;
-    size_t currentLine;
 
     Action createInsertCharacterAction(char32_t c) { return {.type = ActionType::insert_char, .args = SingleCharActionArguments{.at = cursor, .data = c}}; }
-    void applyAction(const Action* action) {
+    ExpectedVoid applyAction(const Action* action) {
         switch (action->type) {
             case ActionType::insert_char: {
                 InsertCharArguments args = std::get<InsertCharArguments>(action->args);
-                // move cursor if needed
-                // get line -> applyInsertChar(args.data)
-                // update cursor
+                body.at(args.at.row).insertChar(args.data, args.at.col);
+                cursor.row = args.at.row;
+                cursor.col = args.at.col+1;
             } break;
             default:
                 // do nothing
                 break;
         }
+            return ExpectedVoid();
     }
-    void revertAction(const Action* action) {
+    ExpectedVoid revertAction(const Action* action) {
         switch (action->type) {
             case ActionType::insert_char: {
                 InsertCharArguments args = std::get<InsertCharArguments>(action->args);
-                // move cursor if needed
-                // get line -> revertInsertChar(args.data)
-                // update cursor
+                body.at(args.at.row).deleteChar(args.at.col);
+                cursor.row = args.at.row;
+                cursor.col = args.at.col;
             } break;
             default:
                 // do nothing
                 break;
         }
+            return ExpectedVoid();
     }
 };
 
