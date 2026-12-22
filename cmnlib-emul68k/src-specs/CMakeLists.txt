@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 David SPORN
 # ---
-# This is part of **txdos library by sporniket**.
+# This is part of **emul68k library by sporniket**.
 # An operating system for textual documents.
 # ---
 
